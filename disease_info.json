@@ -111,7 +111,7 @@
     "organic_medicine": ["Neem extract", "Panchagavya"],
     "prevention": "Maintain overall tree health and hygiene."
   },
-  "Healthy": {
+  "healthy": {
     "fertilizer": "Normal schedule",
     "water": "Regular",
     "medicine": ["None"],

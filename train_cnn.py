@@ -5,59 +5,67 @@ import torchvision.transforms as transforms
 from torchvision import datasets, models
 from torch.utils.data import DataLoader
 
-# ===== Step 1: Define Paths =====
-data_dir = 'data/train'                    # Folder should contain subfolders per class
-model_path = 'model/coconut_cnn.pth'       # Where the model will be saved
-os.makedirs('model', exist_ok=True)        # Create model folder if it doesn't exist
+# ===== Paths =====
+data_dir = "data/train"
+model_path = "model/coconut_effnet.pth"
+os.makedirs("model", exist_ok=True)
 
-# ===== Step 2: Choose Device =====
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"📦 Using device: {device}")
 
-# ===== Step 3: Define Image Transforms =====
+# ===== Augmentation =====
 transform = transforms.Compose([
-    transforms.Resize((224, 224)),         # Resize all images to 224x224
-    transforms.ToTensor(),                 # Convert to PyTorch tensors
+    transforms.Resize((224, 224)),
+    transforms.RandomHorizontalFlip(),
+    transforms.RandomRotation(10),
+    transforms.ColorJitter(brightness=0.2, contrast=0.2),
+    transforms.ToTensor(),
 ])
 
-# ===== Step 4: Load Dataset =====
 print("📁 Loading dataset...")
-dataset = datasets.ImageFolder(root=data_dir, transform=transform)
+dataset = datasets.ImageFolder(data_dir, transform=transform)
 loader = DataLoader(dataset, batch_size=16, shuffle=True)
-print(f"✅ Loaded {len(dataset)} images across {len(dataset.classes)} classes: {dataset.classes}")
+num_classes = len(dataset.classes)
+print(f"✅ {len(dataset)} images | Classes: {dataset.classes}")
 
-# ===== Step 5: Define CNN Model (ResNet18) =====
-print("🧠 Initializing ResNet18...")
-model = models.resnet18(pretrained=True)
-model.fc = nn.Linear(model.fc.in_features, len(dataset.classes))
+# ===== EfficientNet Model =====
+print("🧠 Loading EfficientNet-B0...")
+model = models.efficientnet_b0(pretrained=True)
+
+# Freeze feature extractor
+for param in model.features.parameters():
+    param.requires_grad = False
+
+model.classifier[1] = nn.Linear(model.classifier[1].in_features, num_classes)
 model = model.to(device)
 
-# ===== Step 6: Set Loss and Optimizer =====
-criterion = nn.CrossEntropyLoss()
-optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
+optimizer = torch.optim.Adam(model.classifier.parameters(), lr=0.0005)
+scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=5, gamma=0.5)
 
-# ===== Step 7: Train the Model =====
-print("🚀 Starting training...")
-for epoch in range(5):  # 🔁 You can increase this for better accuracy
-    total_loss = 0
+# ===== Training =====
+print("🚀 Training...")
+epochs = 200
+for epoch in range(epochs):
     model.train()
-    for images, labels in loader:
-        images, labels = images.to(device), labels.to(device)
+    total_loss = 0
 
+    for imgs, labels in loader:
+        imgs, labels = imgs.to(device), labels.to(device)
         optimizer.zero_grad()
-        outputs = model(images)
-        loss = criterion(outputs, labels)
+
+        out = model(imgs)
+        loss = criterion(out, labels)
         loss.backward()
         optimizer.step()
+
         total_loss += loss.item()
 
-    print(f" Epoch [{epoch+1}/5], Loss: {total_loss:.4f}")
+    scheduler.step()
+    print(f"Epoch [{epoch+1}/{epochs}] Loss: {total_loss:.4f}")
 
-# ===== Step 8: Save the Trained Model =====
-print(f"💾 Saving model to {model_path}...")
-torch.save({
-    'model_state_dict': model.state_dict(),
-    'class_names': dataset.classes
-}, model_path)
+# ===== Save Model =====
+torch.save({'model_state_dict': model.state_dict(),
+            'class_names': dataset.classes}, model_path)
 
-print("✅ Training complete! Model saved.") 
+print("✅ Training complete & model saved:", model_path)
