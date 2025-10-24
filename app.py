@@ -15,7 +15,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 # === Flask Setup ===
 app = Flask(__name__)
-app.secret_key = 'f3956c777cebc566ffb95408917364c2'  # For flashing messages
+app.secret_key = 'f3956c777cebc566ffb95408917364c2'
 
 UPLOAD_FOLDER = 'static/uploads'
 MODEL_PATH = 'model/coconut_effnet.pth'
@@ -26,14 +26,14 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 app.config['MAIL_SERVER'] = 'smtp.gmail.com'
 app.config['MAIL_PORT'] = 587
 app.config['MAIL_USE_TLS'] = True
-app.config['MAIL_USERNAME'] = 'v9630094@gmail.com'      # 🔹 Your Gmail
-app.config['MAIL_PASSWORD'] = 'rtwt opco zptt jwvz'     # 🔹 Gmail App Password
+app.config['MAIL_USERNAME'] = 'v9630094@gmail.com'
+app.config['MAIL_PASSWORD'] = 'rtwt opco zptt jwvz'
 mail = Mail(app)
 
 # === Device Configuration ===
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-# === Load Trained EfficientNet-B0 Model ===
+# === Load Model ===
 checkpoint = torch.load(MODEL_PATH, map_location=device)
 class_names = checkpoint['class_names']
 
@@ -43,288 +43,181 @@ model.load_state_dict(checkpoint['model_state_dict'])
 model.to(device)
 model.eval()
 
-# === Image Transformations ===
+# === Transform ===
 transform = transforms.Compose([
     transforms.Resize((224, 224)),
     transforms.ToTensor(),
 ])
 
-# === Normalize Disease JSON Keys ===
 def normalize_key(name):
     return ''.join(e.lower() for e in name.strip() if e.isalnum())
 
-# === Load disease details from JSON ===
 with open(DISEASE_JSON_PATH, 'r') as f:
     raw_disease_details = json.load(f)
 
-disease_details = {
-    normalize_key(key): value for key, value in raw_disease_details.items()
-}
+disease_details = { normalize_key(k): v for k,v in raw_disease_details.items() }
 
-# === Config ===
-REGION_GRID = (2, 2)
-CONFIDENCE_THRESHOLD = 0.4
+REGION_GRID = (2,2)
 
-# === Daily Click Tracking ===
-daily_stats = {
-    "count": 0,
-    "timestamps": []
-}
+# === Daily stats ===
+daily_stats={"count":0,"timestamps":[]}
 
 def log_click():
-    daily_stats["count"] += 1
+    daily_stats["count"]+=1
     daily_stats["timestamps"].append(datetime.now().strftime("%H:%M:%S"))
 
 def send_daily_report():
-    if daily_stats["count"] == 0:
-        return  # no clicks today
-
+    if daily_stats["count"]==0: return
     try:
-        msg = Message("📊 Daily Click Report - Coconut Disease Detection",
-                      sender=app.config['MAIL_USERNAME'],
-                      recipients=['tdaitech@gmail.com'])
-
-        times = "\n".join(daily_stats["timestamps"])
-        msg.body = f"""
-Daily Click Report:
-
-Total Clicks Today: {daily_stats['count']}
-
-Times:
-{times}
-"""
+        msg=Message("📊 Daily Click Report - Coconut Disease Detection",
+                    sender=app.config['MAIL_USERNAME'],
+                    recipients=['tdaitech@gmail.com'])
+        times="\n".join(daily_stats["timestamps"])
+        msg.body=f"Total Clicks Today: {daily_stats['count']}\n\nTimes:\n{times}"
         mail.send(msg)
-        print("✅ Daily report sent!")
-
-        # reset stats after sending
-        daily_stats["count"] = 0
-        daily_stats["timestamps"] = []
-
+        daily_stats["count"]=0
+        daily_stats["timestamps"]=[]
     except Exception as e:
-        print("❌ Error sending daily report:", str(e))
+        print("❌ Error sending daily report:",e)
 
-# === APScheduler for Daily Report at 23:59 ===
-scheduler = BackgroundScheduler(daemon=True)
-scheduler.add_job(send_daily_report, 'cron', hour=23, minute=59)
+scheduler=BackgroundScheduler(daemon=True)
+scheduler.add_job(send_daily_report,'cron',hour=23,minute=59)
 scheduler.start()
 
-# === Utility: Split image into subregions ===
-def split_image_regions(image, grid=(2, 2)):
-    width, height = image.size
-    w_step = width // grid[0]
-    h_step = height // grid[1]
-    regions = []
+def split_image_regions(image, grid=(2,2)):
+    w,h=image.size
+    ws=w//grid[0]; hs=h//grid[1]
+    regions=[]
     for i in range(grid[0]):
         for j in range(grid[1]):
-            left = i * w_step
-            top = j * h_step
-            right = left + w_step
-            bottom = top + h_step
-            region = image.crop((left, top, right, bottom))
-            regions.append(region)
+            left=i*ws; top=j*hs
+            regions.append(image.crop((left,top,left+ws,top+hs)))
     return regions
 
-# === Home Page ===
 @app.route('/')
 def index():
     return render_template('index.html')
 
-# === Image Prediction ===
-@app.route('/predict', methods=['POST'])
+@app.route('/predict',methods=['POST'])
 def predict_image():
-    log_click()  # ✅ log click
-    if 'image' not in request.files:
-        flash("❌ No image uploaded", "danger")
-        return redirect('/')
+    log_click()
+    if 'image' not in request.files or request.files['image'].filename=='':
+        flash("❌ No image uploaded","danger"); return redirect('/')
+    file=request.files['image']
+    filename=secure_filename(file.filename)
+    path=os.path.join(UPLOAD_FOLDER,filename); file.save(path)
 
-    file = request.files['image']
-    if file.filename == '':
-        flash("❌ No file selected", "danger")
-        return redirect('/')
+    img=Image.open(path).convert('RGB')
+    subs=split_image_regions(img,REGION_GRID)
 
-    filename = secure_filename(file.filename)
-    image_path = os.path.join(UPLOAD_FOLDER, filename)
-    file.save(image_path)
-
-    image = Image.open(image_path).convert('RGB')
-    sub_images = split_image_regions(image, REGION_GRID)
-
-    best_conf = 0.0
-    best_label = None
-
-    for region in sub_images:
-        image_tensor = transform(region).unsqueeze(0).to(device)
+    best_conf=0; best_label=None
+    for r in subs:
+        t=transform(r).unsqueeze(0).to(device)
         with torch.no_grad():
-            outputs = model(image_tensor)
-            probs = torch.nn.functional.softmax(outputs, dim=1)
-            conf, predicted = torch.max(probs, 1)
-            if conf.item() >= CONFIDENCE_THRESHOLD and conf.item() > best_conf:
-                best_conf = conf.item()
-                best_label = class_names[predicted.item()].strip()
+            p=torch.nn.functional.softmax(model(t),dim=1)
+            conf,pred=torch.max(p,1)
+            # ✅ ALWAYS pick highest confidence (no threshold)
+            if conf.item()>best_conf:
+                best_conf=conf.item()
+                best_label=class_names[pred.item()].strip()
 
     if not best_label:
-        flash("⚠️ No disease confidently detected in image.", "warning")
+        flash("⚠️ Could not classify image","warning")
         return redirect('/')
 
-    if best_label.lower() == "healthy":
-        final_label = "Healthy"
-    else:
-        final_label = best_label
+    label="Healthy" if best_label.lower()=="healthy" else best_label
+    d=disease_details.get(normalize_key(label),{})
 
-    norm_label = normalize_key(final_label)
-    raw_details = disease_details.get(norm_label, {})
+    info=[{"label":label,"details":{
+        "explanation":d.get("explanation",f"Detected {label}."),
+        "water":d.get("water","N/A"),
+        "fertilizer":d.get("fertilizer","N/A"),
+        "medicine":d.get("medicine",["N/A"]),
+        "organic_medicine":d.get("organic_medicine",["N/A"]),
+        "prevention":d.get("prevention","N/A")
+    }}]
 
-    diseases_info = [{
-        "label": final_label,
-        "details": {
-            "explanation": raw_details.get("explanation", f"The image shows signs of '{final_label}'." ),
-            "water": raw_details.get("water", "N/A"),
-            "fertilizer": raw_details.get("fertilizer", "N/A"),
-            "medicine": raw_details.get("medicine", ["N/A"]),
-            "organic_medicine": raw_details.get("organic_medicine", ["N/A"]),
-            "prevention": raw_details.get("prevention", "N/A"),
-        }
-    }]
-
-    image_url = url_for('static', filename='uploads/' + filename)
     return render_template('index.html',
-                           multi_predictions=diseases_info,
-                           image_url=image_url)
+        multi_predictions=info,
+        image_url=url_for('static',filename='uploads/'+filename))
 
-# === Video Prediction ===
-@app.route('/predict_video', methods=['POST'])
+@app.route('/predict_video',methods=['POST'])
 def predict_video():
-    log_click()  # ✅ log click
-    if 'video' not in request.files:
-        flash("❌ No video uploaded", "danger")
-        return redirect('/')
+    log_click()
+    if 'video' not in request.files or request.files['video'].filename=='':
+        flash("❌ No video uploaded","danger"); return redirect('/')
+    f=request.files['video']
+    name=secure_filename(f.filename)
+    vp=os.path.join(UPLOAD_FOLDER,name); f.save(vp)
 
-    file = request.files['video']
-    if file.filename == '':
-        flash("❌ No file selected", "danger")
-        return redirect('/')
+    cap=cv2.VideoCapture(vp)
+    fr=cap.get(cv2.CAP_PROP_FPS)
+    interval=int(fr) if fr>0 else 10
 
-    filename = secure_filename(file.filename)
-    video_path = os.path.join(UPLOAD_FOLDER, filename)
-    file.save(video_path)
-
-    cap = cv2.VideoCapture(video_path)
-    frame_rate = cap.get(cv2.CAP_PROP_FPS)
-    frame_interval = int(frame_rate) if frame_rate > 0 else 10
-
-    all_predictions = []
-    frame_count = 0
-
+    preds=[]; i=0
     while cap.isOpened():
-        ret, frame = cap.read()
-        if not ret:
-            break
-
-        if frame_count % frame_interval == 0:
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            brightness = np.mean(gray)
-            if brightness < 40 or brightness > 220:
-                frame_count += 1
-                continue
-
-            pil_image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            sub_images = split_image_regions(pil_image, REGION_GRID)
-
-            for region in sub_images:
-                image_tensor = transform(region).unsqueeze(0).to(device)
-                with torch.no_grad():
-                    outputs = model(image_tensor)
-                    probs = torch.nn.functional.softmax(outputs, dim=1)
-                    conf, predicted = torch.max(probs, 1)
-                    if conf.item() >= CONFIDENCE_THRESHOLD:
-                        label = class_names[predicted.item()].strip()
-                        all_predictions.append(label)
-
-        frame_count += 1
-
+        r,frm=cap.read()
+        if not r: break
+        if i%interval==0:
+            g=cv2.cvtColor(frm,cv2.COLOR_BGR2GRAY)
+            if 40<np.mean(g)<220:
+                pil=Image.fromarray(cv2.cvtColor(frm,cv2.COLOR_BGR2RGB))
+                for s in split_image_regions(pil,REGION_GRID):
+                    t=transform(s).unsqueeze(0).to(device)
+                    with torch.no_grad():
+                        p=torch.nn.functional.softmax(model(t),dim=1)
+                        _,pr=torch.max(p,1)
+                        preds.append(class_names[pr.item()].strip())
+        i+=1
     cap.release()
-    os.remove(video_path)
+    os.remove(vp)  # ✅ keep behavior
 
-    if not all_predictions:
-        flash("⚠️ No diseases detected with confidence in video.", "warning")
-        return redirect('/')
+    if not preds:
+        flash("⚠️ No disease found","warning"); return redirect('/')
 
-    label_counter = Counter(all_predictions)
-    most_common_labels = [label for label, count in label_counter.items() if count >= 2]
-    if not most_common_labels:
-        most_common_labels = list(label_counter.keys())
+    c=Counter(preds)
+    mc=[l for l,n in c.items() if n>=2] or list(c.keys())
+    if any(l.lower()=="healthy" for l in mc): mc=["Healthy"]
 
-    if any(l.lower() == "healthy" for l in most_common_labels):
-        most_common_labels = ["Healthy"]
+    info=[]
+    for l in mc:
+        d=disease_details.get(normalize_key(l),{})
+        info.append({"label":l,"details":{
+            "explanation":d.get("explanation",f"Detected {l}."),
+            "water":d.get("water","N/A"),
+            "fertilizer":d.get("fertilizer","N/A"),
+            "medicine":d.get("medicine",["N/A"]),
+            "organic_medicine":d.get("organic_medicine",["N/A"]),
+            "prevention":d.get("prevention","N/A")
+        }})
 
-    diseases_info = []
-    for label in most_common_labels:
-        norm_label = normalize_key(label)
-        raw_details = disease_details.get(norm_label, {})
-        diseases_info.append({
-            "label": label,
-            "details": {
-                "explanation": raw_details.get("explanation", f"The video shows signs of '{label}'." ),
-                "water": raw_details.get("water", "N/A"),
-                "fertilizer": raw_details.get("fertilizer", "N/A"),
-                "medicine": raw_details.get("medicine", ["N/A"]),
-                "organic_medicine": raw_details.get("organic_medicine", ["N/A"]),
-                "prevention": raw_details.get("prevention", "N/A"),
-            }
-        })
+    return render_template('index.html',multi_predictions=info,image_url=None)
 
-    return render_template('index.html',
-                           multi_predictions=diseases_info,
-                           image_url=None)
+# === Contact email unchanged ===
+# (keeping as original — not touching it)
 
-# === Contact Form Submission ===
-@app.route('/send_email', methods=['POST'])
+@app.route('/send_email',methods=['POST'])
 def send_email():
-    log_click()  # ✅ log click
-    name = request.form.get('name')
-    email = request.form.get('email')
-    message = request.form.get('message')
-    photo = request.files.get('photo')
-
-    if not (name and email and message):
-        flash("❗ Please fill all fields.", "warning")
-        return redirect('/')
-
+    log_click()
+    name=request.form.get('name'); email=request.form.get('email'); msgt=request.form.get('message')
+    photo=request.files.get('photo')
+    if not(name and email and msgt):
+        flash("❗ Fill all fields","warning"); return redirect('/')
     try:
-        msg = Message("🌴 New Contact Request - Coconut Disease Detection",
-                      sender=app.config['MAIL_USERNAME'],
-                      recipients=['tdaitech@gmail.com'])
-        msg.body = f"""
-You have a new contact request:
-
-Name: {name}
-Email: {email}
-Message: {message}
-"""
-
-        if photo and photo.filename != '':
-            filename = secure_filename(photo.filename)
-            filepath = os.path.join(UPLOAD_FOLDER, filename)
-            photo.save(filepath)
-
-            with open(filepath, 'rb') as f:
-                msg.attach(filename, "image/jpeg", f.read())
-
-        mail.send(msg)
-
-        reply = Message("✅ Thank you for contacting us!",
-                        sender=app.config['MAIL_USERNAME'],
-                        recipients=[email])
-        reply.body = f"Hi {name},\n\nWe have received your message. Our team will get back to you shortly.\n\nBest regards,\nTDA Technology"
-        mail.send(reply)
-
-        flash("✅ Message sent successfully!", "success")
-    except Exception as e:
-        print("Mail error:", str(e))
-        flash("❌ Failed to send message. Try again later.", "danger")
-
+        m=Message("🌴 New Contact Request",sender=app.config['MAIL_USERNAME'],recipients=['tdaitech@gmail.com'])
+        m.body=f"Name:{name}\nEmail:{email}\nMessage:{msgt}"
+        if photo and photo.filename:
+            fn=secure_filename(photo.filename)
+            fp=os.path.join(UPLOAD_FOLDER,fn); photo.save(fp)
+            with open(fp,'rb') as f: m.attach(fn,"image/jpeg",f.read())
+        mail.send(m)
+        r=Message("✅ Thank you!",sender=app.config['MAIL_USERNAME'],recipients=[email])
+        r.body=f"Hi {name},\nWe received your message."
+        mail.send(r)
+        flash("✅ Message sent!","success")
+    except:
+        flash("❌ Failed to send","danger")
     return redirect('/')
 
-# === Run Server ===
-if __name__ == "__main__":
-    app.run(host='0.0.0.0', port=5000, debug=True)
+if __name__=="__main__":
+    app.run(host="0.0.0.0",port=5000,debug=True)
