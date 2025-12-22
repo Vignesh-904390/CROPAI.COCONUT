@@ -18,7 +18,7 @@ app = Flask(__name__)
 app.secret_key = 'f3956c777cebc566ffb95408917364c2'
 
 UPLOAD_FOLDER = 'static/uploads'
-MODEL_PATH = 'model/coconut_effnet.pth'
+MODEL_PATH = 'model/coconut_effnet_best.pth'
 DISEASE_JSON_PATH = 'disease_info.json'
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
@@ -36,19 +36,22 @@ print(f"📦 Using device: {device}")
 
 # === Load Model ===
 checkpoint = torch.load(MODEL_PATH, map_location=device)
-class_names = checkpoint['class_names']
+class_names = checkpoint['classes']  # Changed from 'class_names' to 'classes'
 
 model = models.efficientnet_b0(pretrained=False)
 model.classifier[1] = nn.Linear(model.classifier[1].in_features, len(class_names))
 model.load_state_dict(checkpoint['model_state_dict'])
 model.to(device)
 model.eval()
-print("🧠 Coconut EfficientNet model loaded.")
+print(f"🧠 Coconut EfficientNet model loaded with {len(class_names)} classes.")
+print(f"Classes: {class_names}")
 
-# === Transform ===
+# === Transform (matching training preprocessing) ===
 transform = transforms.Compose([
-    transforms.Resize((224, 224)),
+    transforms.Resize((224, 224)),  # Fixed size for inference
     transforms.ToTensor(),
+    transforms.Normalize([0.485, 0.456, 0.406],
+                         [0.229, 0.224, 0.225])  # Same as training
 ])
 
 # === Load Disease Info ===
@@ -65,7 +68,6 @@ try:
         _used_encoding = 'utf-8'
 except UnicodeDecodeError:
     try:
-        # try with cp1252 (windows default) or latin-1 as a permissive fallback
         with open(DISEASE_JSON_PATH, 'r', encoding='cp1252') as f:
             raw_disease_details = json.load(f)
             _used_encoding = 'cp1252'
@@ -77,7 +79,6 @@ except UnicodeDecodeError:
         except Exception as e:
             print(f"❌ Failed to load {DISEASE_JSON_PATH}: {e}")
             raw_disease_details = {}
-
 except FileNotFoundError:
     print(f"❌ Disease info file not found: {DISEASE_JSON_PATH}")
     raw_disease_details = {}
@@ -91,7 +92,6 @@ except Exception as e:
 if _used_encoding:
     print(f"ℹ️ Loaded {DISEASE_JSON_PATH} using encoding: {_used_encoding}")
 
-# Ensure we have a dict (avoid crash if file was empty)
 if not isinstance(raw_disease_details, dict):
     raw_disease_details = {}
 
@@ -146,7 +146,6 @@ def send_prediction_result_email(filename, prediction_results, image_path=None):
                       sender=app.config['MAIL_USERNAME'],
                       recipients=['cropai2025@gmail.com'])
         
-        # Create email body with prediction results
         email_body = f"""
         🔍 Coconut Disease Detection Result
         
@@ -175,7 +174,6 @@ def send_prediction_result_email(filename, prediction_results, image_path=None):
         
         msg.body = email_body
         
-        # Attach the uploaded image if available
         if image_path and os.path.exists(image_path):
             with open(image_path, 'rb') as img_file:
                 msg.attach(filename, "image/jpeg", img_file.read())
@@ -186,9 +184,8 @@ def send_prediction_result_email(filename, prediction_results, image_path=None):
     except Exception as e:
         print("❌ Error sending prediction result email:", e)
 
-# === Extract details from new JSON format with multiple languages ===
+# === Extract details from JSON ===
 def extract_disease_details(disease_data, label):
-    """Extract disease details from the JSON format with multiple languages"""
     if not disease_data:
         return {
             "explanation": f"Detected {label}.",
@@ -253,7 +250,6 @@ def extract_disease_details(disease_data, label):
             }
         }
     
-    # Extract English details (default/fallback)
     explanation = disease_data.get("explanation", f"Detected {label}.")
     water = disease_data.get("water", "N/A")
     fertilizer = disease_data.get("fertilizer", "N/A")
@@ -261,7 +257,6 @@ def extract_disease_details(disease_data, label):
     organic_medicine = disease_data.get("organic_medicine", ["N/A"])
     prevention = disease_data.get("prevention", "N/A")
     
-    # Extract Tamil details
     tamil_name = disease_data.get("பெயர்", label)
     tamil_type = disease_data.get("வகை", disease_data.get("type", "N/A"))
     tamil_fertilizer = disease_data.get("உரம்", fertilizer)
@@ -270,7 +265,6 @@ def extract_disease_details(disease_data, label):
     tamil_organic_medicine = disease_data.get("கரிம மருந்து", organic_medicine)
     tamil_prevention = disease_data.get("தடுப்பு முறைகள்", prevention)
     
-    # Extract Hindi details
     hindi_name = disease_data.get("नाम", label)
     hindi_type = disease_data.get("प्रकार", disease_data.get("type", "N/A"))
     hindi_fertilizer = disease_data.get("उर्वरक", fertilizer)
@@ -279,25 +273,22 @@ def extract_disease_details(disease_data, label):
     hindi_organic_medicine = disease_data.get("जैविक दवा", organic_medicine)
     hindi_prevention = disease_data.get("रोकथाम", prevention)
     
-    # Extract Malayalam details
     malayalam_name = disease_data.get("പേര്", label)
     malayalam_type = disease_data.get("തരം", disease_data.get("type", "N/A"))
     malayalam_fertilizer = disease_data.get("വളം", fertilizer)
     malayalam_water = disease_data.get("വെള്ളം", water)
     malayalam_medicine = disease_data.get("മരുന്ന്", medicine)
-    malayalam_organic_medicine = disease_data.get("ജൈവ മരുന്ന്", organic_medicine)
+    malayalam_organic_medicine = disease_data.get("ജൈവ മரുന്ന്", organic_medicine)
     malayalam_prevention = disease_data.get("തടയൽ", prevention)
     
-    # Extract Telugu details
     telugu_name = disease_data.get("పేరు", label)
     telugu_type = disease_data.get("రకం", disease_data.get("type", "N/A"))
     telugu_fertilizer = disease_data.get("ఎరువు", fertilizer)
-    telugu_water = disease_data.get("నీరు", water)
+    telugu_water = disease_data.get("నీರು", water)
     telugu_medicine = disease_data.get("మందు", medicine)
     telugu_organic_medicine = disease_data.get("సేంద్రియ మందు", organic_medicine)
     telugu_prevention = disease_data.get("నివారణ", prevention)
     
-    # Extract Kannada details
     kannada_name = disease_data.get("ಹೆಸರು", label)
     kannada_type = disease_data.get("ರೀತಿ", disease_data.get("type", "N/A"))
     kannada_fertilizer = disease_data.get("ಎರುವು", fertilizer)
@@ -306,7 +297,6 @@ def extract_disease_details(disease_data, label):
     kannada_organic_medicine = disease_data.get("ಸಾವಯವ ಮದ್ದು", organic_medicine)
     kannada_prevention = disease_data.get("ತಡೆಗಟ್ಟುವಿಕೆ", prevention)
     
-    # Extract Urdu details
     urdu_name = disease_data.get("نام", label)
     urdu_type = disease_data.get("قسم", disease_data.get("type", "N/A"))
     urdu_fertilizer = disease_data.get("کھاد", fertilizer)
@@ -316,7 +306,6 @@ def extract_disease_details(disease_data, label):
     urdu_prevention = disease_data.get("روک تھام", prevention)
     
     return {
-        # English details (for backward compatibility and email)
         "explanation": explanation,
         "water": water,
         "fertilizer": fertilizer,
@@ -324,7 +313,6 @@ def extract_disease_details(disease_data, label):
         "organic_medicine": organic_medicine,
         "prevention": prevention,
         
-        # Language-specific details
         "tamil": {
             "பெயர்": tamil_name,
             "வகை": tamil_type,
@@ -392,43 +380,53 @@ def predict_image():
     if 'image' not in request.files or request.files['image'].filename == '':
         flash("❌ No image uploaded", "danger")
         return redirect('/')
+    
     file = request.files['image']
     filename = secure_filename(file.filename)
     path = os.path.join(UPLOAD_FOLDER, filename)
     file.save(path)
 
-    img = Image.open(path).convert('RGB')
-    subs = split_image_regions(img, REGION_GRID)
+    try:
+        img = Image.open(path).convert('RGB')
+        subs = split_image_regions(img, REGION_GRID)
 
-    best_conf, best_label = 0, None
-    for r in subs:
-        t = transform(r).unsqueeze(0).to(device)
-        with torch.no_grad():
-            p = torch.nn.functional.softmax(model(t), dim=1)
-            conf, pred = torch.max(p, 1)
-            if conf.item() > best_conf:
-                best_conf = conf.item()
-                best_label = class_names[pred.item()].strip()
+        best_conf, best_label = 0, None
+        confidence_scores = []
+        
+        for r in subs:
+            t = transform(r).unsqueeze(0).to(device)
+            with torch.no_grad():
+                p = torch.nn.functional.softmax(model(t), dim=1)
+                conf, pred = torch.max(p, 1)
+                confidence_scores.append(conf.item())
+                if conf.item() > best_conf:
+                    best_conf = conf.item()
+                    best_label = class_names[pred.item()].strip()
 
-    if not best_label:
-        flash("⚠️ Could not classify image", "warning")
-        return redirect('/')
+        if not best_label:
+            flash("⚠️ Could not classify image", "warning")
+            return redirect('/')
 
-    label = "Healthy" if best_label.lower() == "healthy" else best_label
-    d = disease_details.get(normalize_key(label), {})
+        avg_confidence = np.mean(confidence_scores) * 100
+        
+        label = "Healthy" if best_label.lower() == "healthy" else best_label
+        d = disease_details.get(normalize_key(label), {})
+        
+        disease_info = extract_disease_details(d, label)
+        disease_info["confidence"] = f"{avg_confidence:.2f}%"
+        
+        info = [{
+            "label": label, 
+            "details": disease_info
+        }]
 
-    # Use the updated function to extract details from JSON with multiple languages
-    disease_info = extract_disease_details(d, label)
+        send_prediction_result_email(filename, info, path)
+
+        return render_template('index.html', multi_predictions=info, image_url=url_for('static', filename='uploads/'+filename))
     
-    info = [{
-        "label": label, 
-        "details": disease_info
-    }]
-
-    # Send prediction result to email
-    send_prediction_result_email(filename, info, path)
-
-    return render_template('index.html', multi_predictions=info, image_url=url_for('static', filename='uploads/'+filename))
+    except Exception as e:
+        flash(f"❌ Error processing image: {str(e)}", "danger")
+        return redirect('/')
 
 @app.route('/predict_video', methods=['POST'])
 def predict_video():
@@ -436,6 +434,7 @@ def predict_video():
     if 'video' not in request.files or request.files['video'].filename == '':
         flash("❌ No video uploaded", "danger")
         return redirect('/')
+    
     f = request.files['video']
     name = secure_filename(f.filename)
     vp = os.path.join(UPLOAD_FOLDER, name)
@@ -446,26 +445,31 @@ def predict_video():
     interval = int(fr) if fr > 0 else 10
 
     preds, i = [], 0
-    while cap.isOpened():
-        r, frm = cap.read()
-        if not r:
-            break
-        if i % interval == 0:
-            g = cv2.cvtColor(frm, cv2.COLOR_BGR2GRAY)
-            if 40 < np.mean(g) < 220:
-                pil = Image.fromarray(cv2.cvtColor(frm, cv2.COLOR_BGR2RGB))
-                for s in split_image_regions(pil, REGION_GRID):
-                    t = transform(s).unsqueeze(0).to(device)
-                    with torch.no_grad():
-                        p = torch.nn.functional.softmax(model(t), dim=1)
-                        _, pr = torch.max(p, 1)
-                        preds.append(class_names[pr.item()].strip())
-        i += 1
-    cap.release()
-    os.remove(vp)
+    try:
+        while cap.isOpened():
+            r, frm = cap.read()
+            if not r:
+                break
+            if i % interval == 0:
+                g = cv2.cvtColor(frm, cv2.COLOR_BGR2GRAY)
+                if 40 < np.mean(g) < 220:
+                    pil = Image.fromarray(cv2.cvtColor(frm, cv2.COLOR_BGR2RGB))
+                    for s in split_image_regions(pil, REGION_GRID):
+                        t = transform(s).unsqueeze(0).to(device)
+                        with torch.no_grad():
+                            p = torch.nn.functional.softmax(model(t), dim=1)
+                            _, pr = torch.max(p, 1)
+                            preds.append(class_names[pr.item()].strip())
+            i += 1
+    except Exception as e:
+        print(f"Error processing video: {e}")
+    finally:
+        cap.release()
+        if os.path.exists(vp):
+            os.remove(vp)
 
     if not preds:
-        flash("⚠️ No disease found", "warning")
+        flash("⚠️ No disease found in video", "warning")
         return redirect('/')
 
     c = Counter(preds)
@@ -476,19 +480,16 @@ def predict_video():
     info = []
     for l in mc:
         d = disease_details.get(normalize_key(l), {})
-        # Use the updated function to extract details from JSON with multiple languages
         disease_info = extract_disease_details(d, l)
         info.append({
             "label": l, 
             "details": disease_info
         })
 
-    # Send video prediction result to email
     send_prediction_result_email(name, info)
 
     return render_template('index.html', multi_predictions=info, image_url=None)
 
-# === Contact Email ===
 @app.route('/send_email', methods=['POST'])
 def send_email():
     log_click()
@@ -496,26 +497,50 @@ def send_email():
     email = request.form.get('email')
     msgt = request.form.get('message')
     photo = request.files.get('photo')
+    
     if not (name and email and msgt):
-        flash("❗ Fill all fields", "warning")
+        flash("❗ Fill all required fields", "warning")
         return redirect('/')
+    
     try:
-        m = Message("🌴 New Contact Request", sender=app.config['MAIL_USERNAME'], recipients=['tdaitech@gmail.com'])
-        m.body = f"Name:{name}\nEmail:{email}\nMessage:{msgt}"
+        m = Message("🌴 New Contact Request - Coconut Disease Detection",
+                   sender=app.config['MAIL_USERNAME'], 
+                   recipients=['tdaitech@gmail.com'])
+        m.body = f"Name: {name}\nEmail: {email}\nMessage: {msgt}"
+        
         if photo and photo.filename:
             fn = secure_filename(photo.filename)
             fp = os.path.join(UPLOAD_FOLDER, fn)
             photo.save(fp)
             with open(fp, 'rb') as f:
                 m.attach(fn, "image/jpeg", f.read())
+        
         mail.send(m)
-        r = Message("✅ Thank you!", sender=app.config['MAIL_USERNAME'], recipients=[email])
-        r.body = f"Hi {name},\nWe received your message."
+        
+        r = Message("✅ Thank you for contacting us!",
+                   sender=app.config['MAIL_USERNAME'], 
+                   recipients=[email])
+        r.body = f"Hi {name},\n\nWe have received your message regarding Coconut Disease Detection. We will get back to you soon.\n\nBest regards,\nCoconut Disease Detection Team"
         mail.send(r)
-        flash("✅ Message sent!", "success")
-    except:
-        flash("❌ Failed to send", "danger")
+        
+        flash("✅ Message sent successfully!", "success")
+    except Exception as e:
+        print(f"Error sending email: {e}")
+        flash("❌ Failed to send message", "danger")
+    
     return redirect('/')
 
+@app.errorhandler(404)
+def page_not_found(e):
+    return render_template('404.html'), 404
+
+@app.errorhandler(500)
+def internal_error(e):
+    return render_template('500.html'), 500
+
 if __name__ == "__main__":
+    print("Starting Flask server...")
+    print(f"Model path: {MODEL_PATH}")
+    print(f"Disease info path: {DISEASE_JSON_PATH}")
+    print(f"Upload folder: {UPLOAD_FOLDER}")
     app.run(host="0.0.0.0", port=5000, debug=True)
